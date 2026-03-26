@@ -1,0 +1,118 @@
+services:
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      target: runner
+      args:
+        - PUBLIC_BRANDRADAR_API_BASE_URL=${PUBLIC_BRANDRADAR_API_BASE_URL:-http://python:8000}
+        - CACHE_BUST=${CACHE_BUST:-}
+    ports:
+      - "80:3000"
+      - "${WEB_PROD_PORT:-3000}:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      PUBLIC_BRANDRADAR_API_BASE_URL: ${PUBLIC_BRANDRADAR_API_BASE_URL:-http://python:8000}
+
+  e2e:
+    profiles: ["e2e"]
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      target: playwright
+    working_dir: /app
+    environment:
+      CI: "1"
+    volumes:
+      - ./web:/app
+      - web_node_modules:/app/node_modules
+      - bun_cache:/root/.bun/install/cache
+    command: sh -c "bun install && bun run test:e2e"
+
+  python:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    build:
+      context: .
+      dockerfile: Dockerfile.python
+    working_dir: /app
+    ports:
+      - "${PYTHON_PORT:-8000}:8000"
+    environment:
+      TELEGRAM_SESSION_PATH: /app/backend/app/data/telegram_parser
+      PARSER_DB_HOST: postgres
+      PARSER_DB_PORT: 5432
+      PARSER_DB_NAME: ${POSTGRES_DB:-brandradar}
+      PARSER_DB_USER: ${POSTGRES_USER:-brandradar}
+      PARSER_DB_PASSWORD: ${POSTGRES_PASSWORD:-brandradar}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-brandradar_ml}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-brandradar}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-brandradar}
+      EXTERNAL_ML_BASE_URL: ${EXTERNAL_ML_BASE_URL:-http://178.154.216.255:8000}
+      EXTERNAL_ML_PREDICT_PATH: ${EXTERNAL_ML_PREDICT_PATH:-/analyze_batch}
+      EXTERNAL_ML_HEALTH_PATH: ${EXTERNAL_ML_HEALTH_PATH:-/health}
+      EXTERNAL_ML_TIMEOUT_SECONDS: ${EXTERNAL_ML_TIMEOUT_SECONDS:-60}
+      COLLECTOR_LOOKBACK_DAYS: ${COLLECTOR_LOOKBACK_DAYS:-30}
+      COLLECTOR_SOURCE_CONCURRENCY: ${COLLECTOR_SOURCE_CONCURRENCY:-4}
+      COLLECTOR_IDLE_SLEEP_SECONDS: ${COLLECTOR_IDLE_SLEEP_SECONDS:-5}
+      ML_WORKER_BATCH_SIZE: ${ML_WORKER_BATCH_SIZE:-100}
+      ML_WORKER_IDLE_SLEEP_SECONDS: ${ML_WORKER_IDLE_SLEEP_SECONDS:-2}
+      ML_DEDUP_THRESHOLD: ${ML_DEDUP_THRESHOLD:-0.15}
+      ML_CLUSTER_THRESHOLD: ${ML_CLUSTER_THRESHOLD:-0.22}
+      BACKEND_METRICS_WINDOW_SECONDS: ${BACKEND_METRICS_WINDOW_SECONDS:-60}
+      BACKEND_METRICS_LOG_INTERVAL_SECONDS: ${BACKEND_METRICS_LOG_INTERVAL_SECONDS:-10}
+      BACKEND_SLOW_REQUEST_THRESHOLD_MS: ${BACKEND_SLOW_REQUEST_THRESHOLD_MS:-1000}
+      BACKEND_HEALTH_CACHE_TTL_SECONDS: ${BACKEND_HEALTH_CACHE_TTL_SECONDS:-2}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://web:3000,http://localhost:3000,http://127.0.0.1:3000}
+    volumes:
+      - .:/app
+      - pip_cache:/root/.cache/pip
+    command: uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-brandradar}
+      POSTGRES_USER: ${POSTGRES_USER:-brandradar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-brandradar}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-brandradar} -d ${POSTGRES_DB:-brandradar}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-brandradar_ml}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-brandradar}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-brandradar}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user ${CLICKHOUSE_USER:-brandradar} --password ${CLICKHOUSE_PASSWORD:-brandradar} --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  web_node_modules:
+  bun_cache:
+  pip_cache:
+  postgres_data:
+  clickhouse_data:
